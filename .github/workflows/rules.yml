@@ -50,6 +50,19 @@ jobs:
           fi
           key="$RUNNER_TEMP/service-account.json"
           printf '%s' "$SERVICE_ACCOUNT" > "$key"
+          # Check the saved key is a complete service account key (prints no secret parts).
+          node -e '
+            const fs = require("fs"); const raw = fs.readFileSync(process.argv[1], "utf8");
+            const fail = (m) => { console.log("::error::The FIREBASE_SERVICE_ACCOUNT secret " + m); process.exit(1); };
+            console.log(`Key text: ${raw.length} characters, starts with "${raw.trim()[0] || ""}", ends with "${raw.trim().slice(-1)}"`);
+            if (/[“”‘’]/.test(raw)) fail("contains curly quotes (“ ” ‘ ’) instead of straight quotes; copy it again with a plain text viewer.");
+            let k; try { k = JSON.parse(raw); } catch (e) { fail("is not complete or not valid JSON (" + e.message + "). Copy the whole file, from the first { to the last }."); }
+            for (const f of ["type", "project_id", "private_key", "client_email"]) if (!k[f]) fail(`is missing "${f}".`);
+            if (k.type !== "service_account") fail(`has type "${k.type}", expected "service_account".`);
+            if (!k.private_key.includes("BEGIN PRIVATE KEY") || !k.private_key.includes("END PRIVATE KEY")) fail("has a cut-off private_key.");
+            console.log(`Key looks complete: ${k.client_email} (project ${k.project_id})`);
+            if (k.project_id !== "laundry-book") fail(`belongs to project "${k.project_id}", not laundry-book.`);
+          ' "$key"
           export GOOGLE_APPLICATION_CREDENTIALS="$key"
           npx firebase deploy --only firestore:rules --project laundry-book --non-interactive
           rm -f "$key"
