@@ -95,6 +95,10 @@ invites/{email}                 shopId, role (looked up when a new staff member 
 users/{uid}                     shopId
 ```
 
+## Publishing the database rules automatically
+
+`.github/workflows/rules.yml` runs the permission checks and then uploads `firestore.rules` to Firebase whenever the rules change. It needs a one-time key saved as the GitHub secret `FIREBASE_SERVICE_ACCOUNT`: a Google Cloud service account (roles *Firebase Rules Admin*, *Firebase Viewer*, *Service Usage Consumer*) with a JSON key. Without the secret, the checks still run but nothing is uploaded.
+
 ## Testing the security rules
 
 ```bash

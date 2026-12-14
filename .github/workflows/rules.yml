@@ -1,0 +1,55 @@
+# Uploads firestore.rules to the Firebase project whenever the rules change.
+# The 71 permission checks in tests/ run first; if any fail, nothing is uploaded.
+#
+# One-time setup: a Google Cloud service account key saved as the repository secret
+# FIREBASE_SERVICE_ACCOUNT (Settings → Secrets and variables → Actions).
+# The account needs the roles Firebase Rules Admin, Firebase Viewer and Service Usage Consumer.
+name: Publish database rules
+
+on:
+  push:
+    branches: [main, claude/laundry-management-app-ngtioj]
+    paths: [firestore.rules, firebase.json, tests/**, .github/workflows/rules.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rules
+  cancel-in-progress: false
+
+jobs:
+  test-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install test tools
+        run: npm install --no-audit --no-fund
+
+      - name: Check the rules (Firestore emulator)
+        run: npm run test:rules
+
+      - name: Upload rules to Firebase
+        env:
+          SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          if [ -z "$SERVICE_ACCOUNT" ]; then
+            echo "::warning::Rules passed the checks but were NOT uploaded: the FIREBASE_SERVICE_ACCOUNT secret is not set yet."
+            exit 0
+          fi
+          key="$RUNNER_TEMP/service-account.json"
+          printf '%s' "$SERVICE_ACCOUNT" > "$key"
+          export GOOGLE_APPLICATION_CREDENTIALS="$key"
+          npx firebase deploy --only firestore:rules --project laundry-book --non-interactive
+          rm -f "$key"
