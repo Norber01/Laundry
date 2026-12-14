@@ -85,6 +85,28 @@ await t("staff pays the balance and marks paid", assertSucceeds(updateDoc(doc(st
 await t("manager removes last payment", assertSucceeds(updateDoc(doc(mgr, "shops", M, "orders", "p1"), { payments: [p1], paid: false, paidOn: null })));
 await t("staff adds first payment to an older order with no payment list", assertSucceeds(updateDoc(doc(staff, "shops", M, "orders", "d1"), { payments: [p1] })));
 
+// Cash / MoMo
+const cm = { ...order, subtotal: 100, discount: 0, total: 100, payments: [] };
+await t("staff creates order for payment types", assertSucceeds(setDoc(doc(staff, "shops", M, "orders", "m1"), cm)));
+await t("staff records a MoMo payment", assertSucceeds(updateDoc(doc(staff, "shops", M, "orders", "m1"), { payments: [{ amount: 40, date: "2026-12-14", method: "momo", by: "Akosua", byUid: S }] })));
+await t("staff records a cash payment", assertSucceeds(updateDoc(doc(staff, "shops", M, "orders", "m1"), { payments: [{ amount: 40, date: "2026-12-14", method: "momo", by: "Akosua", byUid: S }, { amount: 60, date: "2026-12-14", method: "cash", by: "Akosua", byUid: S }], paid: true })));
+await t("unknown payment type is refused", assertFails(updateDoc(doc(staff, "shops", M, "orders", "p1"), { payments: [p1, { ...p2, method: "bitcoin" }] })));
+
+// Change requests
+await setDoc(doc(mgr, "shops", M, "orders", "c1"), { ...order, subtotal: 30, discount: 0, total: 30 });
+const req = (by, uid, extra = {}) => ({ data: { customer: "Kofi", lines: [], subtotal: 40, discount: 0, total: 40, itemCount: 4, ...extra }, by, byUid: uid, at: 1, reason: "2 more shirts" });
+await t("staff cannot change an order directly", assertFails(updateDoc(doc(staff, "shops", M, "orders", "c1"), { total: 40 })));
+await t("staff sends a change request", assertSucceeds(updateDoc(doc(staff, "shops", M, "orders", "c1"), { pendingEdit: req("Akosua", S) })));
+await t("staff cannot send a request in someone else's name", assertFails(updateDoc(doc(staff, "shops", M, "orders", "c1"), { pendingEdit: req("Kwame", M) })));
+await t("staff cannot request a discount bigger than the bill", assertFails(updateDoc(doc(staff, "shops", M, "orders", "c1"), { pendingEdit: req("Akosua", S, { discount: 90 }) })));
+await t("staff cannot sneak a total change in with a request", assertFails(updateDoc(doc(staff, "shops", M, "orders", "c1"), { pendingEdit: req("Akosua", S), total: 40 })));
+await t("staff withdraws own request", assertSucceeds(updateDoc(doc(staff, "shops", M, "orders", "c1"), { pendingEdit: null })));
+await setDoc(doc(mgr, "shops", M, "orders", "c2"), { ...order, subtotal: 30, discount: 0, total: 30, pendingEdit: req("Kwame", M) });
+await t("staff cannot clear someone else's request", assertFails(updateDoc(doc(staff, "shops", M, "orders", "c2"), { pendingEdit: null })));
+await t("staff cannot overwrite someone else's request", assertFails(updateDoc(doc(staff, "shops", M, "orders", "c2"), { pendingEdit: req("Akosua", S) })));
+await updateDoc(doc(staff, "shops", M, "orders", "c1"), { pendingEdit: req("Akosua", S) });
+await t("manager approves (applies change, clears request)", assertSucceeds(updateDoc(doc(mgr, "shops", M, "orders", "c1"), { customer: "Kofi", subtotal: 40, discount: 0, total: 40, pendingEdit: null })));
+
 // Expenses
 await t("staff adds expense", assertSucceeds(setDoc(doc(staff, "shops", M, "expenses", "e1"), { amount: 20, category: "Soap" })));
 await t("staff cannot edit expense", assertFails(updateDoc(doc(staff, "shops", M, "expenses", "e1"), { amount: 2 })));

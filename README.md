@@ -10,6 +10,10 @@ A simple laundry shop manager that runs on Firebase. It works on phones and comp
 
 **Services:** each order line is *Wash & iron*, *Wash only* or *Iron only*. At the top of the item list, tap the service, then count the items. One order can mix services (for example shirts to wash and iron, and dresses to iron only). Each item has its own price for each service in **Settings → Price list**; leave a box empty if the shop doesn't offer that service for the item. Price lists saved before services existed keep their old price for Wash & iron and Wash only, and Iron only stays off until the manager sets those prices. Order cards, receipts and reports show the service.
 
+**Changing an order:** the manager can edit any order directly (⋯ → *Edit order*). Staff use ⋯ → *Request a change*, edit the order, give a reason and tap *Send for approval*. The order keeps its current details until the manager approves. The manager gets a "changes waiting for your approval" banner and a **To approve** filter; each request shows what would change (old crossed out, new in bold) with **Approve** / **Reject**. Staff can cancel their own request, and see when one was not approved.
+
+**Cash or MoMo:** every payment records whether it was paid in **Cash** or by **MoMo** (on the order form and in *Take payment*). Reports show **Money in by payment type**: cash, MoMo and the total. *Payments taken by* shows each person's cash and MoMo, and the attendant's *Cash in hand* counts cash only (cash received − expenses). Payments saved before this existed are counted in the total and noted as "not recorded".
+
 **Discounts:** type an amount in the *Discount* box on a new order (for example 20 off a 100 bill). The customer pays 80. The order card, the WhatsApp receipt and the printed receipt show the subtotal, the discount and the total. Reports show the total discount given. Only the manager can change a discount after the order is saved.
 
 **Part payments:** on a new order, type what the customer pays now in *Amount paid now* (or tap *Paid in full* / *Not paid*). An order that still has money owing shows **Owes GH₵ …** and a **Take balance** button. Tap it when the customer brings the rest. An order can take any number of payments, and the ⋯ menu lists each one with its date and who took it. The **Owing** filter lists everyone with a balance. Receipts show *Paid so far* and *Balance to pay*. Staff can add payments but can't remove or change one; the manager can *Undo last payment*.
@@ -95,5 +99,5 @@ users/{uid}                     shopId
 
 ```bash
 npm install
-npm run test:rules     # starts the Firestore emulator (needs Java) and runs 48 permission checks
+npm run test:rules     # starts the Firestore emulator (needs Java) and runs 71 permission checks
 ```

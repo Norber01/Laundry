@@ -109,6 +109,10 @@
             </div>
           </div>
 
+          <div class="card" id="oReasonCard" hidden>
+            <label>Why the change? <span class="muted">(the manager will see this)</span><input id="oReason" maxlength="200" placeholder="e.g. customer brought 2 more shirts" /></label>
+          </div>
+
           <div class="card pay-card">
             <div id="oPayEntry" class="pay-entry">
               <label>Amount paid now
@@ -118,6 +122,7 @@
                 <button type="button" class="btn small ghost" id="oPayFull">Paid in full</button>
                 <button type="button" class="btn small ghost" id="oPayNone">Not paid</button>
               </div>
+              <div class="method-wrap" id="oMethodWrap" hidden><span class="lbl">Paid by</span><div class="method-seg" id="oMethod" data-value="cash" role="radiogroup" aria-label="Paid by"><button type="button" data-m="cash" class="active" role="radio" aria-checked="true">Cash</button><button type="button" data-m="momo" role="radio" aria-checked="false">MoMo</button></div></div>
               <label id="oPaidOnWrap" hidden>Paid on<input id="oPaidOn" type="date" /></label>
             </div>
             <div id="oPayNote" class="pay-note"></div>
@@ -139,6 +144,7 @@
         <div class="toolbar">
           <input id="search" type="search" placeholder="Search name, phone or ticket #" />
           <div class="chips" id="orderFilters">
+            <button data-f="approve" id="approveChip" hidden>To approve</button>
             <button data-f="waiting" class="active">Not collected</button>
             <button data-f="unpaid">Owing</button>
             <button data-f="today">Today</button>
@@ -146,6 +152,7 @@
             <button data-f="all">All</button>
           </div>
         </div>
+        <button type="button" id="approveBanner" class="approve-banner" hidden></button>
         <div id="orderSummary" class="muted small summary-line"></div>
         <div id="orderList" class="list"></div>
       </section>
@@ -177,6 +184,10 @@
         </div>
         <p class="muted small" id="periodLabel"></p>
         <div class="stats" id="stats"></div>
+        <div class="card">
+          <div class="card-head"><h3>Money in by payment type</h3><span class="muted small" id="methodPeriod"></span></div>
+          <div class="method-totals" id="methodTotals"></div>
+        </div>
         <div class="card mgr-only">
           <div class="card-head"><h3 id="chartTitle">This week by day</h3>
             <div class="legend"><span><i class="sw income"></i>Income</span><span><i class="sw expense"></i>Expenses</span></div>
@@ -255,6 +266,7 @@
         <div class="money-input"><span class="cur-sym">GH₵</span><input type="number" id="dateDialogAmt" inputmode="decimal" step="0.01" min="0.01" /></div>
       </label>
       <div class="pay-quick" id="dateDialogQuick" hidden></div>
+      <div class="method-wrap" id="dateDialogMethodWrap" hidden><span class="lbl">Paid by</span><div class="method-seg" id="dateDialogMethod" data-value="cash" role="radiogroup" aria-label="Paid by"><button type="button" data-m="cash" class="active" role="radio" aria-checked="true">Cash</button><button type="button" data-m="momo" role="radio" aria-checked="false">MoMo</button></div></div>
       <label>Date<input type="date" id="dateDialogInput" required /></label>
       <div class="row end">
         <button value="cancel" class="btn ghost" formnovalidate>Cancel</button>

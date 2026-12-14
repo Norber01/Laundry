@@ -13,10 +13,25 @@ service cloud.firestore {
     // They cannot change items, totals or discounts, or remove / change an earlier payment.
     function staffOrderUpdateOk() {
       let changed = request.resource.data.diff(resource.data).affectedKeys();
-      return changed.hasOnly(['payments', 'paid', 'paidOn', 'paidBy', 'paidByUid', 'collected', 'collectedOn', 'collectedBy', 'collectedByUid'])
+      return changed.hasOnly(['payments', 'paid', 'paidOn', 'paidBy', 'paidByUid', 'collected', 'collectedOn', 'collectedBy', 'collectedByUid', 'pendingEdit'])
+        && (!changed.hasAny(['pendingEdit']) || pendingEditOk())
         && (!changed.hasAny(['paid']) || (resource.data.paid == false && request.resource.data.paid == true))
         && (!changed.hasAny(['collected']) || (resource.data.collected == false && request.resource.data.collected == true))
         && (!changed.hasAny(['payments']) || paymentAppended());
+    }
+
+    // Staff can't change an order directly: they file a change request for the manager to approve.
+    // They may send their own request (with a valid discount) or withdraw their own request.
+    function pendingEditOk() {
+      let pe = request.resource.data.pendingEdit;
+      let before = resource.data.get('pendingEdit', null);
+      return pe == null
+        ? (before != null && before.byUid == request.auth.uid)
+        : (pe.byUid == request.auth.uid
+           && (before == null || before.byUid == request.auth.uid)
+           && pe.data.get('discount', 0) is number
+           && pe.data.get('discount', 0) >= 0
+           && pe.data.get('discount', 0) <= pe.data.subtotal);
     }
 
     // Exactly one new payment added to the end; earlier payments untouched; amount > 0 and not above the bill.
@@ -27,7 +42,8 @@ service cloud.firestore {
       return after is list
         && after.size() == before.size() + 1
         && after.hasAll(before)
-        && added.amount is number && added.amount > 0 && added.amount <= request.resource.data.total;
+        && added.amount is number && added.amount > 0 && added.amount <= request.resource.data.total
+        && (!('method' in added) || added.method in ['cash', 'momo']);
     }
 
     function validDiscount() {

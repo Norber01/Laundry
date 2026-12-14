@@ -88,6 +88,18 @@ const paymentsOf = (o) => Array.isArray(o.payments) ? o.payments
 const paidSoFar = (o) => r2(paymentsOf(o).reduce((s, p) => s + num(p.amount), 0));
 const balanceOf = (o) => Math.max(0, r2(num(o.total) - paidSoFar(o)));
 const fullyPaid = (o) => balanceOf(o) <= 0 && (paidSoFar(o) > 0 || num(o.total) <= 0);
+const methodLabel = (m) => (m === "momo" ? "MoMo" : m === "cash" ? "Cash" : "Not recorded");
+// "Cash", "MoMo" or "Cash + MoMo" for a list of payments ("" if none says how it was paid).
+const methodsText = (ps) => [...new Set(ps.map((p) => p.method).filter(Boolean))].map(methodLabel).join(" + ");
+const segValue = (sel) => $(sel).dataset.value || "cash";
+function setSeg(sel, v) {
+  $(sel).dataset.value = v;
+  $$(`${sel} [data-m]`).forEach((b) => { b.classList.toggle("active", b.dataset.m === v); b.setAttribute("aria-checked", b.dataset.m === v); });
+}
+document.addEventListener("click", (e) => {
+  const b = e.target.closest(".method-seg [data-m]"); if (!b) return;
+  setSeg(`#${b.parentElement.id}`, b.dataset.m);
+});
 const allPayments = () => orders.flatMap((o) => paymentsOf(o).map((p) => ({ ...p, order: o })));
 // Fields to save whenever an order's payment list changes.
 function paymentFields(total, payments) {
@@ -130,6 +142,8 @@ function askDate(title, text, initial = today(), balance = null) {
   $("#dateDialogInput").max = today();
   $("#dateDialogAmtWrap").hidden = !withAmt;
   $("#dateDialogQuick").hidden = !withAmt;
+  $("#dateDialogMethodWrap").hidden = !withAmt;
+  setSeg("#dateDialogMethod", "cash");
   const amt = $("#dateDialogAmt");
   amt.required = withAmt;
   if (withAmt) {
@@ -144,7 +158,7 @@ function askDate(title, text, initial = today(), balance = null) {
     dlg.addEventListener("close", () => {
       if (dlg.returnValue !== "ok") return resolve(null);
       const date = $("#dateDialogInput").value;
-      resolve(withAmt ? { amount: r2(amt.value), date } : date);
+      resolve(withAmt ? { amount: r2(amt.value), date, method: segValue("#dateDialogMethod") } : date);
     }, { once: true });
   });
 }
@@ -278,7 +292,6 @@ $("#signOut").onclick = () => { if (isDemo) return toast("Demo mode has no accou
 
 /* ================= Navigation ================= */
 function show(view) {
-  if (view === "new" && editingId && !isManager) resetOrderForm();
   $$("#tabs button").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
   $$(".view").forEach((v) => (v.hidden = v.id !== `view-${view}`));
   window.scrollTo({ top: 0 });
@@ -456,6 +469,7 @@ function updatePayNote(bill) {
   const paid = r2(amtIn.value);
   amtIn.setCustomValidity(paid > r2(bill) ? "That's more than the bill" : "");
   $("#oPaidOnWrap").hidden = !(paid > 0);
+  $("#oMethodWrap").hidden = !(paid > 0);
   $("#oPayFull").classList.toggle("on", payFull);
   $("#oPayNone").classList.toggle("on", !paid);
   if (!bill) { box.className = "pay-note"; box.textContent = ""; return; }
@@ -508,6 +522,8 @@ function resetOrderForm() {
   $("#oPaidOnWrap").hidden = true;
   $("#oPayEntry").hidden = false;
   payFull = false;
+  setSeg("#oMethod", "cash");
+  $("#oReasonCard").hidden = true;
   $("#orderFormTitle").textContent = "New order";
   $("#orderTicket").textContent = `Ticket ${ticketStr(nextTicket())}`;
   $("#oSave").textContent = "Save order";
@@ -516,8 +532,11 @@ function resetOrderForm() {
 }
 $("#oCancel").onclick = () => { resetOrderForm(); show("orders"); };
 
-function startEdit(o) {
-  editingId = o.id; qty = {}; linePrices = {}; lineNames = {};
+function startEdit(order) {
+  // Staff changing an order they already asked to change start from their request.
+  const pe = order.pendingEdit;
+  const o = !isManager && pe?.data ? { ...order, ...pe.data } : order;
+  editingId = order.id; qty = {}; linePrices = {}; lineNames = {};
   (o.lines || []).forEach((l) => {
     const k = keyOf(l.service || "wash", l.id);
     qty[k] = (qty[k] || 0) + l.qty; linePrices[k] = l.price; lineNames[l.id] = l.name;
@@ -530,9 +549,11 @@ function startEdit(o) {
   $("#oDiscount").value = discountOf(o) || "";
   $("#oPayEntry").hidden = true; // payments are added from the order card while editing
   payFull = false;
-  $("#orderFormTitle").textContent = "Edit order";
+  $("#orderFormTitle").textContent = isManager ? "Edit order" : "Request a change";
   $("#orderTicket").textContent = `Ticket ${ticketStr(o.ticket)}`;
-  $("#oSave").textContent = "Save changes";
+  $("#oSave").textContent = isManager ? "Save changes" : "Send for approval";
+  $("#oReasonCard").hidden = isManager;
+  $("#oReason").value = !isManager && pe ? pe.reason || "" : "";
   $("#oCancel").hidden = false;
   renderItemRows();
   show("new");
@@ -559,9 +580,15 @@ $("#orderForm").onsubmit = async (e) => {
     total: Math.round(total * 100) / 100,
     itemCount: lines.reduce((s, l) => s + l.qty, 0),
   };
-  if (editingId) {
-    if (!isManager) return toast("Only the manager can edit orders");
+  if (editingId && !isManager) {
+    // Staff changes wait for the manager: the order keeps its current details until approved.
+    await store.update("orders", editingId, {
+      pendingEdit: { data, by: me().name, byUid: me().uid, at: Date.now(), reason: $("#oReason").value.trim() },
+    });
+    toast("Change sent to the manager for approval");
+  } else if (editingId) {
     const before = orders.find((o) => o.id === editingId);
+    data.pendingEdit = null; // a manager's own edit replaces any waiting request
     Object.assign(data, paymentFields(data.total, paymentsOf(before || {})));
     if (discount !== discountOf(before || {})) { data.discountBy = discount ? me().name : null; }
     await store.update("orders", editingId, data);
@@ -571,7 +598,7 @@ $("#orderForm").onsubmit = async (e) => {
     data.createdAt = Date.now();
     data.createdBy = me().name; data.createdByUid = me().uid;
     if (discount) data.discountBy = me().name;
-    const payments = paidNow > 0 ? [{ amount: paidNow, date: $("#oPaidOn").value || today(), by: me().name, byUid: me().uid }] : [];
+    const payments = paidNow > 0 ? [{ amount: paidNow, date: $("#oPaidOn").value || today(), method: segValue("#oMethod"), by: me().name, byUid: me().uid }] : [];
     Object.assign(data, paymentFields(data.total, payments));
     data.collected = false;
     data.collectedOn = null;
@@ -587,7 +614,8 @@ $("#orderForm").onsubmit = async (e) => {
 function payPill(o) {
   if (fullyPaid(o)) {
     const ps = paymentsOf(o), last = ps[ps.length - 1] || {};
-    return `<span class="pill ok">✓ Paid${ps.length > 1 ? " in full" : ""} ${fmtDate(last.date || o.paidOn)}${last.by ? ` · ${esc(last.by)}` : ""}</span>`;
+    const how = methodsText(ps);
+    return `<span class="pill ok">✓ Paid${ps.length > 1 ? " in full" : ""} ${fmtDate(last.date || o.paidOn)}${how ? ` · ${how}` : last.by ? ` · ${esc(last.by)}` : ""}</span>`;
   }
   const pd = paidSoFar(o);
   if (pd > 0) return `<span class="pill part" title="Paid ${money(pd)} so far">◐ Owes ${money(balanceOf(o))}</span>`;
@@ -595,10 +623,52 @@ function payPill(o) {
 }
 function receiptPayLines(o) {
   const pd = paidSoFar(o), bal = balanceOf(o);
-  if (fullyPaid(o)) return ["Paid in full ✓"];
-  if (pd > 0) return [`Paid so far: ${money(pd)}`, `*Balance to pay: ${money(bal)}*`];
+  const how = methodsText(paymentsOf(o));
+  if (fullyPaid(o)) return [`Paid in full${how ? ` (${how})` : ""} ✓`];
+  if (pd > 0) return [`Paid so far: ${money(pd)}${how ? ` (${how})` : ""}`, `*Balance to pay: ${money(bal)}*`];
   return ["Not paid yet"];
 }
+
+// What a waiting change request would change, shown on the order card.
+function itemsText(lines) {
+  return linesByService({ lines }).map((g) => `${g.label ? `${g.label}: ` : ""}${g.lines.map((l) => `${l.qty} ${l.name}`).join(", ")}`).join("; ");
+}
+function changeBox(o) {
+  const pe = o.pendingEdit;
+  if (!pe) {
+    const rj = o.changeRejected;
+    if (rj && rj.byUid === currentUser?.uid && Date.now() - rj.at < 3 * 86400000)
+      return `<div class="change-note">✕ Your change was not approved by ${esc(rj.rejectedBy)}</div>`;
+    return "";
+  }
+  const d = pe.data || {};
+  const rows = [];
+  const row = (label, a, b) => { if (String(a ?? "") !== String(b ?? "")) rows.push(`<div class="cb-row"><span>${label}</span><s>${esc(a || "—")}</s><b>${esc(b || "—")}</b></div>`); };
+  row("Customer", o.customer, d.customer);
+  row("Phone", o.phone, d.phone);
+  row("Dropped", fmtDate(o.dropDate), fmtDate(d.dropDate));
+  row("Items", itemsText(o.lines || []), itemsText(d.lines || []));
+  row("Discount", discountOf(o) ? money(discountOf(o)) : "", num(d.discount) ? money(d.discount) : "");
+  row("Total", money(o.total), money(d.total));
+  row("Note", o.note, d.note);
+  const pd = paidSoFar(o);
+  const overpaid = pd > num(d.total);
+  const mine = pe.byUid === currentUser?.uid;
+  return `<div class="change-box">
+    <div class="cb-head">✎ Change requested by <b>${esc(pe.by)}</b> · ${fmtDate(new Date(pe.at).toISOString().slice(0, 10))}</div>
+    ${rows.join("") || `<div class="muted small">No differences.</div>`}
+    ${pe.reason ? `<div class="cb-reason">“${esc(pe.reason)}”</div>` : ""}
+    ${overpaid ? `<div class="cb-warn">Customer has already paid ${money(pd)}, which is more than the new total.</div>` : ""}
+    <div class="cb-actions">${isManager
+      ? `<button class="btn small primary" data-a="approve">Approve</button><button class="btn small ghost" data-a="reject">Reject</button>`
+      : `<span class="muted small">Waiting for the manager</span>${mine ? `<button class="btn small ghost" data-a="cancelreq">Cancel request</button>` : ""}`}</div>
+  </div>`;
+}
+$("#approveBanner").onclick = () => {
+  orderFilter = "approve"; $("#search").value = "";
+  $$("#orderFilters button").forEach((x) => x.classList.toggle("active", x.dataset.f === "approve"));
+  renderOrders();
+};
 
 /* ================= Orders list ================= */
 function filteredOrders() {
@@ -611,6 +681,7 @@ function filteredOrders() {
       return true; // search ignores the filter chip
     }
     switch (orderFilter) {
+      case "approve": return !!o.pendingEdit;
       case "waiting": return !o.collected;
       case "unpaid": return balanceOf(o) > 0;
       case "today": return o.dropDate === t || paymentsOf(o).some((p) => p.date === t) || o.collectedOn === t;
@@ -621,6 +692,11 @@ function filteredOrders() {
 }
 
 function renderOrders() {
+  // Nothing left to approve: go back to the normal list.
+  if (orderFilter === "approve" && !orders.some((o) => o.pendingEdit)) {
+    orderFilter = "waiting";
+    $$("#orderFilters button").forEach((x) => x.classList.toggle("active", x.dataset.f === "waiting"));
+  }
   const list = filteredOrders();
   const shown = list.slice(0, 200);
   const owingView = orderFilter === "unpaid" && !$("#search").value.trim();
@@ -628,6 +704,13 @@ function renderOrders() {
   $("#orderSummary").textContent = list.length ? `${list.length} order${list.length === 1 ? "" : "s"} · ${money(sum)}${owingView ? " still owed" : ""}${list.length > shown.length ? " · showing latest 200" : ""}` : "";
   const waiting = orders.filter((o) => !o.collected).length;
   $("#pendingBadge").hidden = !waiting; $("#pendingBadge").textContent = waiting;
+  const toApprove = orders.filter((o) => o.pendingEdit).length;
+  $("#approveChip").hidden = !toApprove;
+  $("#approveChip").textContent = `To approve (${toApprove})`;
+  $("#approveBanner").hidden = !(toApprove && orderFilter !== "approve");
+  $("#approveBanner").innerHTML = isManager
+    ? `✎ <b>${toApprove} change${toApprove === 1 ? "" : "s"}</b> waiting for your approval <span>Review →</span>`
+    : `✎ <b>${toApprove} change${toApprove === 1 ? "" : "s"}</b> waiting for the manager <span>See →</span>`;
 
   if (!list.length) {
     $("#orderList").innerHTML = `<div class="empty">${orders.length ? "No orders match." : "No orders yet. Tap <b>New</b> to record the first drop-off."}</div>`;
@@ -647,6 +730,7 @@ function renderOrders() {
         <div class="order-total">${money(o.total)}${discountOf(o) ? `<div class="was">${money(discountOf(o))} off</div>` : ""}</div>
       </div>
       <div class="order-items">${items}${o.note ? `<div class="note">“${esc(o.note)}”</div>` : ""}</div>
+      ${changeBox(o)}
       <div class="status-row">
         ${payPill(o)}
         ${o.collected
@@ -661,11 +745,12 @@ function renderOrders() {
           <summary class="btn small ghost" aria-label="More actions">⋯</summary>
           <div class="menu">
             <button data-a="print">Print receipt</button>
+            ${!isManager ? `<button data-a="edit">${o.pendingEdit?.byUid === currentUser.uid ? "Change my request" : "Request a change"}</button>` : ""}
             ${isManager ? `<button data-a="edit">Edit order</button>
             ${paymentsOf(o).length ? `<button data-a="unpay">Undo last payment</button>` : ""}
             ${o.collected ? `<button data-a="uncollect">Undo collected</button>` : ""}
             <button data-a="delete" class="danger">Delete order</button>` : ""}
-            ${paymentsOf(o).length ? `<div class="menu-note"><b>Payments</b>${paymentsOf(o).map((p) => `<div>${money(p.amount)} · ${fmtDate(p.date)}${p.by ? ` · ${esc(p.by)}` : ""}</div>`).join("")}</div>` : ""}
+            ${paymentsOf(o).length ? `<div class="menu-note"><b>Payments</b>${paymentsOf(o).map((p) => `<div>${money(p.amount)} · ${p.method ? `${methodLabel(p.method)} · ` : ""}${fmtDate(p.date)}${p.by ? ` · ${esc(p.by)}` : ""}</div>`).join("")}</div>` : ""}
             ${o.createdBy ? `<div class="menu-note">Taken by ${esc(o.createdBy)}</div>` : ""}
           </div>
         </details>
@@ -679,7 +764,7 @@ $("#orderList").addEventListener("click", async (e) => {
   const card = btn.closest(".order"); const o = orders.find((x) => x.id === card.dataset.id); if (!o) return;
   btn.closest("details")?.removeAttribute("open");
   const who = `${ticketStr(o.ticket)} ${o.customer} · ${money(o.total)}`;
-  if (["unpay", "uncollect", "edit", "delete"].includes(btn.dataset.a) && !isManager) return toast("Only the manager can do that");
+  if (["unpay", "uncollect", "delete", "approve", "reject"].includes(btn.dataset.a) && !isManager) return toast("Only the manager can do that");
   switch (btn.dataset.a) {
     case "pay": {
       const bal = balanceOf(o), pd = paidSoFar(o);
@@ -687,7 +772,7 @@ $("#orderList").addEventListener("click", async (e) => {
         `${ticketStr(o.ticket)} ${o.customer} · total ${money(o.total)}${pd > 0 ? ` · paid so far ${money(pd)}` : ""} · balance ${money(bal)}`, today(), bal);
       if (!res || !(res.amount > 0)) return;
       const amount = Math.min(res.amount, bal);
-      const payments = [...paymentsOf(o), { amount, date: res.date, by: me().name, byUid: me().uid }];
+      const payments = [...paymentsOf(o), { amount, date: res.date, method: res.method, by: me().name, byUid: me().uid }];
       await store.update("orders", o.id, paymentFields(o.total, payments));
       const left = r2(bal - amount);
       toast(left > 0 ? `${money(amount)} received · balance ${money(left)}` : "Paid in full ✓");
@@ -705,7 +790,26 @@ $("#orderList").addEventListener("click", async (e) => {
       break;
     }
     case "uncollect": await store.update("orders", o.id, { collected: false, collectedOn: null, collectedBy: null, collectedByUid: null }); break;
-    case "edit": startEdit(o); break;
+    case "edit":
+      if (!isManager && o.pendingEdit && o.pendingEdit.byUid !== currentUser.uid) return toast(`${o.pendingEdit.by} already asked for a change to this order`);
+      startEdit(o); break;
+    case "approve": {
+      const pe = o.pendingEdit; if (!pe) return;
+      const d = pe.data;
+      const patch = { ...d, ...paymentFields(d.total, paymentsOf(o)), pendingEdit: null, lastChange: { by: pe.by, approvedBy: me().name, at: Date.now() } };
+      if (num(d.discount) !== discountOf(o)) patch.discountBy = num(d.discount) ? pe.by : null;
+      await store.update("orders", o.id, patch);
+      toast(`Change approved · ${ticketStr(o.ticket)} is now ${money(d.total)}`);
+      break;
+    }
+    case "reject":
+      if (!o.pendingEdit || !confirm(`Reject ${o.pendingEdit.by}'s change to ${ticketStr(o.ticket)} ${o.customer}? The order stays as it is.`)) return;
+      await store.update("orders", o.id, { pendingEdit: null, changeRejected: { by: o.pendingEdit.by, byUid: o.pendingEdit.byUid, rejectedBy: me().name, at: Date.now() } });
+      toast("Change rejected");
+      break;
+    case "cancelreq":
+      if (o.pendingEdit && confirm("Cancel your change request?")) await store.update("orders", o.id, { pendingEdit: null });
+      break;
     case "receipt": sendReceipt(o); break;
     case "print": printReceipt(o); break;
     case "delete":
@@ -769,7 +873,7 @@ function printReceipt(o) {
   ${discountOf(o) ? `<tr class="sub"><td>Subtotal</td><td>${money(subtotalOf(o))}</td></tr><tr class="sub"><td>Discount</td><td>−${money(discountOf(o))}</td></tr>` : ""}
   <tr class="tot"><td>Total</td><td>${money(o.total)}</td></tr>
   ${paidSoFar(o) > 0 && balanceOf(o) > 0 ? `<tr class="sub"><td>Paid so far</td><td>${money(paidSoFar(o))}</td></tr><tr class="tot"><td>Balance to pay</td><td>${money(balanceOf(o))}</td></tr>` : ""}</table>
-  <div class="c">${fullyPaid(o) ? "PAID IN FULL" : paidSoFar(o) > 0 ? "PART PAID" : "NOT PAID"}</div>
+  <div class="c">${fullyPaid(o) ? "PAID IN FULL" : paidSoFar(o) > 0 ? "PART PAID" : "NOT PAID"}${methodsText(paymentsOf(o)) ? ` · ${methodsText(paymentsOf(o)).toUpperCase()}` : ""}</div>
   <p class="c">Thank you!</p><script>window.onload=()=>{window.print()}<\/script></body></html>`);
   w.document.close();
 }
@@ -833,6 +937,15 @@ function renderReports() {
   $("#periodLabel").textContent = r.label;
   const pays = allPayments().filter((p) => inRange(p.date, r));
   const income = pays.reduce((s, p) => s + num(p.amount), 0);
+  const byMethod = { cash: 0, momo: 0, none: 0 }, nMethod = { cash: 0, momo: 0, none: 0 };
+  pays.forEach((p) => { const k = p.method === "cash" || p.method === "momo" ? p.method : "none"; byMethod[k] += num(p.amount); nMethod[k]++; });
+  const cnt = (n) => `${n} payment${n === 1 ? "" : "s"}`;
+  $("#methodPeriod").textContent = r.label;
+  $("#methodTotals").innerHTML = `
+    <div class="mt cash"><span>Cash</span><b>${money(byMethod.cash)}</b><small>${cnt(nMethod.cash)}</small></div>
+    <div class="mt momo"><span>MoMo</span><b>${money(byMethod.momo)}</b><small>${cnt(nMethod.momo)}</small></div>
+    <div class="mt total"><span>Total</span><b>${money(income)}</b><small>${cnt(pays.length)}</small></div>
+    ${byMethod.none ? `<p class="muted small mt-note">${money(byMethod.none)} of the total is from earlier payments saved before Cash / MoMo was recorded.</p>` : ""}`;
   const exp = expenses.filter((x) => inRange(x.date, r));
   const spent = exp.reduce((s, x) => s + num(x.amount), 0);
   const profit = income - spent;
@@ -847,7 +960,7 @@ function renderReports() {
     <div class="stat"><div class="label">Expenses</div><div class="value">${money(spent)}</div><div class="sub">${exp.length} record${exp.length === 1 ? "" : "s"}</div></div>
     ${isManager
       ? `<div class="stat hero ${profit < 0 ? "neg" : ""}"><div class="label">${profit < 0 ? "Loss" : "Profit"}</div><div class="value">${money(Math.abs(profit))}</div><div class="sub">money in − expenses</div></div>`
-      : `<div class="stat hero ${profit < 0 ? "neg" : ""}"><div class="label">Cash in hand</div><div class="value">${profit < 0 ? "−" : ""}${money(Math.abs(profit))}</div><div class="sub">money in − expenses today</div></div>`}
+      : `<div class="stat hero ${byMethod.cash - spent < 0 ? "neg" : ""}"><div class="label">Cash in hand</div><div class="value">${byMethod.cash - spent < 0 ? "−" : ""}${money(Math.abs(byMethod.cash - spent))}</div><div class="sub">cash received − expenses today</div></div>`}
     <div class="stat"><div class="label">Orders taken</div><div class="value">${dropped.length}</div><div class="sub">${itemsIn} items · ${moneyShort(billed)} billed${discTotal ? `<br>${moneyShort(discTotal)} discount on ${discounted.length} order${discounted.length === 1 ? "" : "s"}` : ""}</div></div>`;
 
   // Chart: day-by-day for week / month views; "today" shows the current week.
@@ -875,8 +988,13 @@ function renderReports() {
   $("#expenseBreakdown").innerHTML = barList(Object.entries(cats).sort((a, b) => b[1] - a[1]), money, "No expenses in this period.", "expense");
   if (isManager) {
     const by = {};
-    pays.forEach((p) => { const k = p.by || "Not recorded"; by[k] = (by[k] || 0) + num(p.amount); });
-    $("#staffBreakdown").innerHTML = barList(Object.entries(by).sort((a, b) => b[1] - a[1]), money, "No payments in this period.");
+    const split = {};
+    pays.forEach((p) => {
+      const k = p.by || "Not recorded"; by[k] = (by[k] || 0) + num(p.amount);
+      split[k] ||= { cash: 0, momo: 0 }; if (p.method === "cash" || p.method === "momo") split[k][p.method] += num(p.amount);
+    });
+    const notes = Object.fromEntries(Object.entries(split).map(([k, v]) => [k, `Cash ${moneyShort(v.cash)} · MoMo ${moneyShort(v.momo)}`]));
+    $("#staffBreakdown").innerHTML = barList(Object.entries(by).sort((a, b) => b[1] - a[1]), money, "No payments in this period.", "", notes);
   }
 
   // Outstanding (all time)
@@ -892,11 +1010,11 @@ function renderReports() {
     <button class="out ${old.length ? "alert" : ""}" data-go="waiting"><b>${old.length}</b><span>waiting 7+ days</span></button>`;
 }
 
-function barList(entries, fmt, emptyText, cls = "") {
+function barList(entries, fmt, emptyText, cls = "", notes = {}) {
   if (!entries.length) return `<div class="empty small">${emptyText}</div>`;
   const max = Math.max(...entries.map((e) => e[1]));
   return `<div class="barlist">${entries.map(([k, v]) => `
-    <div class="bl-row"><span class="bl-name">${esc(k)}</span><span class="bl-track"><i class="${cls}" style="width:${Math.max(2, (v / max) * 100)}%"></i></span><span class="bl-val">${fmt(v)}</span></div>`).join("")}</div>`;
+    <div class="bl-row"><span class="bl-name">${esc(k)}${notes[k] ? `<small>${esc(notes[k])}</small>` : ""}</span><span class="bl-track"><i class="${cls}" style="width:${Math.max(2, (v / max) * 100)}%"></i></span><span class="bl-val">${fmt(v)}</span></div>`).join("")}</div>`;
 }
 
 function drawChart(data) {
@@ -972,9 +1090,9 @@ $$("#tabs button").forEach((b) => b.addEventListener("click", () => { if (b.data
 /* ================= CSV export ================= */
 $("#exportCsv").onclick = () => {
   const q = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
-  const rows = [["Type", "Ticket", "Customer", "Phone", "Drop-off", "Items", "Subtotal", "Discount", "Total", "Paid so far", "Balance", "Paid in full on", "Collected on", "Category", "Amount", "Date", "Note"]];
-  orders.forEach((o) => rows.push(["Order", o.ticket, o.customer, o.phone, o.dropDate, (o.lines || []).map((l) => `${l.qty} ${l.name}${l.service ? ` (${svcLabel(l.service)})` : ""}`).join("; "), subtotalOf(o), discountOf(o), o.total, paidSoFar(o), balanceOf(o), fullyPaid(o) ? o.paidOn || "" : "", o.collectedOn || "", "", "", "", o.note]));
-  expenses.forEach((x) => rows.push(["Expense", "", "", "", "", "", "", "", "", "", "", "", "", x.category, x.amount, x.date, x.note]));
+  const rows = [["Type", "Ticket", "Customer", "Phone", "Drop-off", "Items", "Subtotal", "Discount", "Total", "Paid so far", "Paid cash", "Paid MoMo", "Balance", "Paid in full on", "Collected on", "Category", "Amount", "Date", "Note"]];
+  orders.forEach((o) => rows.push(["Order", o.ticket, o.customer, o.phone, o.dropDate, (o.lines || []).map((l) => `${l.qty} ${l.name}${l.service ? ` (${svcLabel(l.service)})` : ""}`).join("; "), subtotalOf(o), discountOf(o), o.total, paidSoFar(o), r2(paymentsOf(o).filter((p) => p.method === "cash").reduce((s, p) => s + num(p.amount), 0)), r2(paymentsOf(o).filter((p) => p.method === "momo").reduce((s, p) => s + num(p.amount), 0)), balanceOf(o), fullyPaid(o) ? o.paidOn || "" : "", o.collectedOn || "", "", "", "", o.note]));
+  expenses.forEach((x) => rows.push(["Expense", "", "", "", "", "", "", "", "", "", "", "", "", "", "", x.category, x.amount, x.date, x.note]));
   const blob = new Blob([rows.map((r) => r.map(q).join(",")).join("\n")], { type: "text/csv" });
   const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: `laundry-${today()}.csv` });
   a.click(); URL.revokeObjectURL(a.href);
