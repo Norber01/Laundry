@@ -1085,7 +1085,187 @@ $("#outstanding").addEventListener("click", (e) => {
   renderOrders(); show("orders");
 });
 let rT; window.addEventListener("resize", () => { clearTimeout(rT); rT = setTimeout(() => { if (!$("#view-reports").hidden) renderReports(); }, 150); });
-$$("#tabs button").forEach((b) => b.addEventListener("click", () => { if (b.dataset.view === "reports") renderReports(); }));
+$$("#tabs button").forEach((b) => b.addEventListener("click", () => { if (b.dataset.view === "reports") { renderReports(); fillReportPeriods(); } }));
+
+/* ================= Printable weekly / monthly reports ================= */
+const fmtDay = (s) => parseISO(s).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
+// offset 0 = this week / month, 1 = the one before, ...
+function weekRange(offset) {
+  const s = addDays(startOfWeek(new Date()), -7 * offset), e = addDays(s, 6);
+  const label = `${s.toLocaleDateString(undefined, { day: "numeric", month: "short" })} – ${e.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })}`;
+  return { start: iso(s), end: iso(e), label, name: offset === 0 ? "This week" : offset === 1 ? "Last week" : label };
+}
+function monthRange(offset) {
+  const now = new Date(), s = new Date(now.getFullYear(), now.getMonth() - offset, 1), e = new Date(s.getFullYear(), s.getMonth() + 1, 0);
+  const label = s.toLocaleDateString(undefined, { month: "long", year: "numeric" });
+  return { start: iso(s), end: iso(e), label, name: offset === 0 ? `This month (${label})` : offset === 1 ? `Last month (${label})` : label };
+}
+let reportKind = "week";
+function fillReportPeriods() {
+  const sel = $("#reportPeriod"), make = reportKind === "week" ? weekRange : monthRange;
+  sel.innerHTML = Array.from({ length: 12 }, (_, i) => make(i)).map((r, i) => `<option value="${i}">${esc(r.name)}${reportKind === "week" && i < 2 ? ` (${esc(r.label)})` : ""}</option>`).join("");
+  $$("#reportKind [data-k]").forEach((b) => b.classList.toggle("active", b.dataset.k === reportKind));
+}
+$("#reportKind").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-k]"); if (!b) return;
+  reportKind = b.dataset.k; fillReportPeriods();
+});
+$("#printReport").onclick = () => {
+  const off = +$("#reportPeriod").value || 0;
+  printReport(reportKind, reportKind === "week" ? weekRange(off) : monthRange(off));
+};
+
+function reportData(r) {
+  const days = [];
+  for (let d = parseISO(r.start); iso(d) <= r.end; d = addDays(d, 1)) days.push(iso(d));
+  const pays = allPayments().filter((p) => inRange(p.date, r));
+  const exps = expenses.filter((x) => inRange(x.date, r)).sort((a, b) => a.date.localeCompare(b.date));
+  const dropped = orders.filter((o) => inRange(o.dropDate, r)).sort((a, b) => (a.ticket || 0) - (b.ticket || 0));
+  const sum = (list, f) => r2(list.reduce((s, x) => s + num(f(x)), 0));
+  const cash = sum(pays.filter((p) => p.method === "cash"), (p) => p.amount);
+  const momo = sum(pays.filter((p) => p.method === "momo"), (p) => p.amount);
+  const income = sum(pays, (p) => p.amount);
+  const spent = sum(exps, (x) => x.amount);
+  const daily = days.map((d) => {
+    const dp = pays.filter((p) => p.date === d), dOrders = dropped.filter((o) => o.dropDate === d);
+    const c = sum(dp.filter((p) => p.method === "cash"), (p) => p.amount), m = sum(dp.filter((p) => p.method === "momo"), (p) => p.amount);
+    const tot = sum(dp, (p) => p.amount), ex = sum(exps.filter((x) => x.date === d), (x) => x.amount);
+    return { d, orders: dOrders.length, items: sum(dOrders, (o) => o.itemCount), cash: c, momo: m, other: r2(tot - c - m), income: tot, spent: ex, net: r2(tot - ex) };
+  });
+  // services and items (orders dropped off in the period)
+  const svc = {}, items = {};
+  dropped.forEach((o) => (o.lines || []).forEach((l) => {
+    const s = svcLabel(l.service) || "Not recorded";
+    svc[s] ||= { items: 0, amount: 0 }; svc[s].items += l.qty; svc[s].amount += l.qty * num(l.price);
+    const k = `${l.name}|${s}`; items[k] ||= { name: l.name, svc: s, qty: 0, amount: 0 }; items[k].qty += l.qty; items[k].amount += l.qty * num(l.price);
+  }));
+  const cats = {};
+  exps.forEach((x) => { cats[x.category] = (cats[x.category] || 0) + num(x.amount); });
+  const staff = {};
+  pays.forEach((p) => { const k = p.by || "Not recorded"; staff[k] ||= { cash: 0, momo: 0, total: 0, n: 0 }; if (p.method === "cash" || p.method === "momo") staff[k][p.method] += num(p.amount); staff[k].total += num(p.amount); staff[k].n++; });
+  // what was still open at the end of the period (orders dropped off on or before the last day)
+  const asOf = r.end < today() ? r.end : today();
+  const paidBy = (o, d) => sum(paymentsOf(o).filter((p) => p.date <= d), (p) => p.amount);
+  const upTo = orders.filter((o) => o.dropDate && o.dropDate <= asOf);
+  const owing = upTo.map((o) => ({ o, owe: Math.max(0, r2(num(o.total) - paidBy(o, asOf))) })).filter((x) => x.owe > 0).sort((a, b) => b.owe - a.owe);
+  const uncollected = upTo.filter((o) => !o.collected || (o.collectedOn && o.collectedOn > asOf)).sort((a, b) => a.dropDate.localeCompare(b.dropDate));
+  return {
+    days, daily, pays, exps, dropped, cash, momo, other: r2(income - cash - momo), income, spent, profit: r2(income - spent),
+    billed: sum(dropped, (o) => o.total), discount: sum(dropped, (o) => discountOf(o)), discounted: dropped.filter((o) => discountOf(o) > 0).length,
+    itemCount: sum(dropped, (o) => o.itemCount), svc, items, cats, staff, asOf, owing, uncollected,
+  };
+}
+
+function printReport(kind, r) {
+  const w = window.open("", "_blank");
+  if (!w) return toast("Allow pop-ups to print the report");
+  const D = reportData(r);
+  const title = `${kind === "week" ? "Weekly" : "Monthly"} report`;
+  const m = (v) => (num(v) < 0 ? "−" : "") + esc(money(Math.abs(num(v))));
+  const n = (v) => num(v).toLocaleString();
+  // Tables: rows are arrays of cells; `al` gives each column's alignment ("l" or "r"),
+  // by default the first column left and the rest (numbers, money) right.
+  const row = (cells) => cells;
+  const table = (h, rows, foot = null, al = "l" + "r".repeat(h.length - 1)) => {
+    const tr = (cells, tag) => `<tr>${cells.map((c, i) => `<${tag}${al[i] === "r" ? ' class="r"' : ""}>${c}</${tag}>`).join("")}</tr>`;
+    return `<div class="tw"><table><thead>${tr(h, "th")}</thead><tbody>${rows.map((r) => tr(r, "td")).join("") || `<tr><td colspan="${h.length}" class="none">Nothing in this period.</td></tr>`}</tbody>${foot ? `<tfoot>${tr(foot, "td")}</tfoot>` : ""}</table></div>`;
+  };
+  const showOther = D.other > 0;
+  const status = (o) => {
+    const bal = balanceOf(o), pd = paidSoFar(o);
+    const pay = fullyPaid(o) ? `Paid${methodsText(paymentsOf(o)) ? ` (${methodsText(paymentsOf(o))})` : ""}` : pd > 0 ? `Owes ${money(bal)}` : "Not paid";
+    return `${esc(pay)} · ${o.collected ? "Collected" : "Not collected"}`;
+  };
+  const monthly = kind === "month";
+  const dailyRows = D.daily.filter((x) => !monthly || x.orders || x.income || x.spent);
+  const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${esc(settings.shopName)} · ${title} · ${esc(r.label)}</title>
+<style>
+  @page { size: A4; margin: 14mm 12mm; }
+  * { box-sizing: border-box; }
+  body { font: 12.5px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: #111; margin: 0 auto; padding: 16px; max-width: 820px; background: #fff; }
+  .bar { position: sticky; top: 0; background: #0e6e8c; color: #fff; padding: 10px 14px; border-radius: 10px; display: flex; gap: 10px; align-items: center; justify-content: space-between; margin-bottom: 16px; }
+  .bar button { font: inherit; font-weight: 600; border: 0; border-radius: 8px; padding: 9px 16px; background: #fff; color: #0e6e8c; cursor: pointer; }
+  header { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; border-bottom: 2px solid #111; padding-bottom: 8px; margin-bottom: 14px; }
+  h1 { font-size: 20px; margin: 0; } h2 { font-size: 14px; margin: 18px 0 6px; text-transform: uppercase; letter-spacing: .04em; }
+  .sub { color: #555; } .meta { text-align: right; color: #555; font-size: 11.5px; }
+  .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .kpi { border: 1px solid #ccc; border-radius: 8px; padding: 8px 10px; }
+  .kpi span { display: block; font-size: 11px; color: #555; } .kpi b { font-size: 16px; } .kpi small { display: block; color: #555; font-size: 11px; }
+  .kpi.hl { background: #eef6f9; border-color: #9cc9d6; }
+  table { width: 100%; border-collapse: collapse; margin-top: 2px; page-break-inside: auto; }
+  th, td { padding: 4px 6px; border-bottom: 1px solid #ddd; text-align: left; vertical-align: top; }
+  th { font-size: 11px; text-transform: uppercase; letter-spacing: .03em; color: #444; border-bottom: 1.5px solid #111; }
+  tr { page-break-inside: avoid; } .r { text-align: right; white-space: nowrap; }
+  tfoot td { font-weight: 700; border-top: 1.5px solid #111; border-bottom: 0; }
+  .none { color: #777; font-style: italic; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 0 18px; }
+  .sign { display: grid; grid-template-columns: 1fr 1fr; gap: 30px; margin-top: 36px; }
+  .sign div { border-top: 1px solid #111; padding-top: 4px; color: #555; font-size: 11px; }
+  footer { margin-top: 18px; color: #777; font-size: 10.5px; text-align: center; }
+  .tw { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  @media (max-width: 600px) { .kpis { grid-template-columns: 1fr 1fr; } .two { grid-template-columns: 1fr; } body { padding: 10px; font-size: 12px; } th, td { padding: 4px 5px; } td { white-space: nowrap; } h1 { font-size: 18px; } }
+  @media print { .bar { display: none; } body { padding: 0; } h2 { page-break-after: avoid; } .tw { overflow: visible; } }
+</style></head><body>
+<div class="bar"><span>${title} ready.</span><button onclick="window.print()">Print / Save as PDF</button></div>
+<header>
+  <div><h1>${esc(settings.shopName)}</h1><div class="sub">${title} · <b>${esc(r.label)}</b></div>${settings.shopPhone ? `<div class="sub">${esc(settings.shopPhone)}</div>` : ""}</div>
+  <div class="meta">Printed ${esc(new Date().toLocaleString(undefined, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }))}<br>by ${esc(profile?.name || "")}</div>
+</header>
+
+<h2>Summary</h2>
+<div class="kpis">
+  <div class="kpi hl"><span>Money in</span><b>${m(D.income)}</b><small>${D.pays.length} payment${D.pays.length === 1 ? "" : "s"}</small></div>
+  <div class="kpi"><span>Expenses</span><b>${m(D.spent)}</b><small>${D.exps.length} record${D.exps.length === 1 ? "" : "s"}</small></div>
+  <div class="kpi hl"><span>${D.profit < 0 ? "Loss" : "Profit"}</span><b>${m(Math.abs(D.profit))}</b><small>money in − expenses</small></div>
+  <div class="kpi"><span>Orders taken</span><b>${D.dropped.length}</b><small>${n(D.itemCount)} items · ${m(D.billed)} billed</small></div>
+  <div class="kpi"><span>Cash</span><b>${m(D.cash)}</b></div>
+  <div class="kpi"><span>MoMo</span><b>${m(D.momo)}</b></div>
+  <div class="kpi"><span>Discounts given</span><b>${m(D.discount)}</b><small>${D.discounted} order${D.discounted === 1 ? "" : "s"}</small></div>
+  <div class="kpi"><span>Still owed (as of ${esc(fmtDay(D.asOf))})</span><b>${m(D.owing.reduce((s, x) => s + x.owe, 0))}</b><small>${D.owing.length} order${D.owing.length === 1 ? "" : "s"}</small></div>
+</div>
+${showOther ? `<p class="sub">${m(D.other)} of the money in is from payments saved before Cash / MoMo was recorded.</p>` : ""}
+
+<h2>Day by day${monthly ? " (days with activity)" : ""}</h2>
+${table(["Day", "Orders", "Items", "Cash", "MoMo", ...(showOther ? ["Other"] : []), "Money in", "Expenses", "Net"],
+  dailyRows.map((x) => row([esc(fmtDay(x.d)), x.orders, n(x.items), m(x.cash), m(x.momo), ...(showOther ? [m(x.other)] : []), m(x.income), m(x.spent), m(x.net)])),
+  row(["Total", D.dropped.length, n(D.itemCount), m(D.cash), m(D.momo), ...(showOther ? [m(D.other)] : []), m(D.income), m(D.spent), m(D.profit)]))}
+
+<div class="two">
+  <div>
+    <h2>By service</h2>
+    ${table(["Service", "Items", "Amount"], Object.entries(D.svc).sort((a, b) => b[1].amount - a[1].amount).map(([k, v]) => row([esc(k), n(v.items), m(v.amount)])))}
+    <h2>Payments taken by</h2>
+    ${table(["Person", "Cash", "MoMo", "Total"], Object.entries(D.staff).sort((a, b) => b[1].total - a[1].total).map(([k, v]) => row([esc(k), m(v.cash), m(v.momo), m(v.total)])))}
+  </div>
+  <div>
+    <h2>Expenses by type</h2>
+    ${table(["Type", "Amount"], Object.entries(D.cats).sort((a, b) => b[1] - a[1]).map(([k, v]) => row([esc(k), m(v)])), Object.keys(D.cats).length ? row(["Total", m(D.spent)]) : null)}
+  </div>
+</div>
+
+<h2>Items</h2>
+${table(["Item", "Service", "Qty", "Amount"], Object.values(D.items).sort((a, b) => b.qty - a.qty).map((x) => row([esc(x.name), esc(x.svc), n(x.qty), m(x.amount)])), null, "llrr")}
+
+<h2>Orders taken (${D.dropped.length})</h2>
+${table(["Ticket · customer", "Dropped", "Items", "Total", "Status"], D.dropped.map((o) => row([`${esc(ticketStr(o.ticket))} ${esc(o.customer)}`, esc(fmtDay(o.dropDate)), n(o.itemCount), m(o.total), status(o)])),
+  D.dropped.length ? row(["Total", "", n(D.itemCount), m(D.billed), ""]) : null, "llrrl")}
+
+<h2>Expenses (${D.exps.length})</h2>
+${table(["Date", "Type", "Note", "Amount"], D.exps.map((x) => row([esc(fmtDay(x.date)), esc(x.category), esc(x.note || ""), m(x.amount)])), null, "lllr")}
+
+<h2>Customers still owing (as of ${esc(fmtDay(D.asOf))})</h2>
+${table(["Ticket · customer", "Phone", "Dropped", "Owes"], D.owing.map(({ o, owe }) => row([`${esc(ticketStr(o.ticket))} ${esc(o.customer)}`, esc(o.phone || ""), esc(fmtDay(o.dropDate)), m(owe)])), null, "lllr")}
+
+<h2>Bags not collected (as of ${esc(fmtDay(D.asOf))})</h2>
+${table(["Ticket · customer", "Phone", "Dropped", "Waiting"], D.uncollected.map((o) => row([`${esc(ticketStr(o.ticket))} ${esc(o.customer)}`, esc(o.phone || ""), esc(fmtDay(o.dropDate)), `${daysBetween(o.dropDate, D.asOf)} days`])), null, "lllr")}
+
+<div class="sign"><div>Prepared by</div><div>Checked by (manager)</div></div>
+<footer>${esc(settings.shopName)} · ${title} · ${esc(r.label)}</footer>
+<script>setTimeout(() => { try { window.print(); } catch (e) {} }, 400);<\/script>
+</body></html>`;
+  w.document.open(); w.document.write(html); w.document.close();
+}
 
 /* ================= CSV export ================= */
 $("#exportCsv").onclick = () => {
@@ -1178,4 +1358,5 @@ if ("serviceWorker" in navigator && location.protocol !== "file:") {
   window.addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch((e) => console.warn("offline mode", e)));
 }
 
+fillReportPeriods();
 boot();

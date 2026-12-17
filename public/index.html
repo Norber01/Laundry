@@ -176,6 +176,14 @@
       <!-- REPORTS -->
       <section class="view" id="view-reports" hidden>
         <div class="page-head"><h2 id="reportsTitle">Reports</h2></div>
+        <div class="card mgr-only print-card">
+          <div class="card-head"><h3><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9V3h12v6M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2M6 14h12v7H6z"/></svg>Print a report</h3><span class="muted small">Opens a page you can print or save as PDF</span></div>
+          <div class="print-row">
+            <div class="method-seg" id="reportKind" role="radiogroup" aria-label="Report type"><button type="button" data-k="week" class="active">Weekly</button><button type="button" data-k="month">Monthly</button></div>
+            <select id="reportPeriod" aria-label="Which week or month"></select>
+            <button type="button" class="btn primary" id="printReport">Print report</button>
+          </div>
+        </div>
         <div class="chips mgr-only" id="periodChips">
           <button data-p="today" class="active">Today</button>
           <button data-p="week">This week</button>
